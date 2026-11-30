@@ -1,4 +1,11 @@
-# CNC Toolpath Optimizer
+# CNC 刀路优化
+
+> **中文说明**：用遗传算法（GA）与粒子群（PSO）优化加工刀路，减少空行程、缩短循环时间。
+> 这是早期整理的项目，代码与完整说明保留在下方的英文文档中；属于个人练习，不是量产成果。
+
+---
+
+## 原始说明（英文）
 
 Evolutionary algorithm-based toolpath optimization for CNC machining. Reduces cycle time and improves surface finish quality through intelligent path planning.
 
