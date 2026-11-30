@@ -1,59 +1,98 @@
-# CNC 刀路优化
+# CNC 刀路空行程优化
 
-> **中文说明**：用遗传算法（GA）与粒子群（PSO）优化加工刀路，减少空行程、缩短循环时间。
-> 这是早期整理的项目，代码与完整说明保留在下方的英文文档中；属于个人练习，不是量产成果。
+一台机床要依次加工一批孔位，刀具在每个孔之间走的是空行程。孔位给定后，加工内容不变，能省的只有「先打哪个孔、后打哪个孔」。这个项目把这件事抽象成一个带固定换刀点的旅行商问题，用四种方法求最短空行程，并把它们放在同一组算例上对比。
 
----
+写它的目的不是刷算法数量，而是回答一个车间里真会碰到的问题：**几十个孔位的规模，到底值不值得上遗传算法那种「重」方法？**
 
-## 原始说明（英文）
+## 问题怎么建模
 
-Evolutionary algorithm-based toolpath optimization for CNC machining. Reduces cycle time and improves surface finish quality through intelligent path planning.
+孔位坐标里，第 0 个点是换刀点（home）。刀具从 home 出发，每个孔位访问恰好一次，最后回到 home。目标函数是闭合回路的欧氏长度之和：
 
-## Features
+```
+L(order) = Σ D[order[i], order[(i+1) mod n]]
+```
 
-- **Genetic Algorithm Optimization** - Evolve optimal cutting paths using tournament selection, crossover, and adaptive mutation
-- **Particle Swarm Optimization** - Alternative optimization engine for continuous path refinement
-- **G-code Export** - Generate optimized G-code compatible with LinuxCNC, GRBL, and Mach3/4
-- **Surface Finish Prediction** - Estimate scallop height and surface roughness from toolpath geometry
-- **Multi-Tool Support** - Flat end mill, ball end mill, and bull nose cutter parameterization
-- **Visualization** - 2D/3D path plotting with Matplotlib for visual validation
+D 是欧氏距离矩阵。之所以做成闭合回路，是因为实际加工结束通常要退回安全点；如果现场不回程，把最后一段去掉即可，代码里 `route_length` 改一行就行。
 
-## Quick Start
+## 四种方法
+
+| 方法 | 做法 | 特点 |
+| --- | --- | --- |
+| 最近邻 | 每步走向最近的未访问孔 | 最快、确定，作为基线 |
+| 2-opt | 反复反转路径片段消去交叉边 | 确定性局部改进，毫秒级 |
+| 遗传算法 | 排列编码、OX 交叉、段逆转/交换变异、锦标赛选择、精英保留 | 全局搜索，迭代开销大 |
+| 模拟退火 | 随机 2-opt 邻域 + Metropolis 接受 + 指数降温 | 能跳出局部最优，结果随机 |
+
+四种方法**都从各自独立的起点出发**，没有把 2-opt 的好解偷偷塞给另外两个，这样对比才有意义。核心实现都在 `optimizer.py`，只依赖 numpy。
+
+## 结果
+
+三个算例，随机种子固定为 20261201，数字由 `python benchmark.py` 实跑生成并写入 `results/metrics.json`。
+
+| 算例 | 孔位 | 最近邻 | 2-opt | 遗传算法 | 模拟退火 | 本例最短 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 8 孔法兰分布圆 | 8 | 342.79 | 342.79 | 342.79 | 342.79 | 全部持平 |
+| 5×4 矩形孔阵列 | 20 | 477.70 | **439.29** | 455.86 | 439.29 | 2-opt / 模拟退火 |
+| 30 个随机孔位 | 30 | 525.57 | **471.89** | 501.16 | 483.38 | 2-opt |
+
+耗时差别更明显：2-opt 约 0.002 秒，模拟退火约 0.21 秒，遗传算法约 2.4 秒——**相差三个数量级，路径却没有更短**。
+
+多次运行稳定性（30 孔算例，各 6 次）：
+
+| 方法 | 最好 | 最差 | 均值 | 标准差 |
+| --- | --- | --- | --- | --- |
+| 2-opt 多随机起点 | 471.89 | 487.77 | 480.26 | 5.82 |
+| 模拟退火（不同种子） | **471.33** | 487.69 | 477.24 | 5.47 |
+
+## 从结果里能读出的东西
+
+- **规则几何别费劲**：8 孔分布圆上最近邻本身就是最优，任何优化都是白跑。
+- **几十个孔位，2-opt 的性价比压倒性**：一次局部搜索就把空行程降了 8%–10%，耗时几乎为零。
+- **元启发式不是「更高级」**：在这次的参数下，遗传算法从随机种群出发收敛不够充分，结果反而比 2-opt 差 3%–6%；这不是算法不行，是迭代预算与问题规模不匹配。
+- **随机方法唯一的实际价值是「多跑几次取最好」**：模拟退火 6 次里出现过 471.33，比确定性的 2-opt 又短了 0.56 mm。代价是要跑 6 次、结果不可复现（除非固定种子）。
+- 所以车间排程的实用做法很可能是：**2-opt 打底，有余力再做几次随机重启取最优**，而不是直接搬一套遗传算法框架。
+
+图在 `results/`：`fig_routes.png` 是三个算例的最短路径，`fig_convergence.png` 是遗传算法与模拟退火从随机起点出发的收敛过程，`fig_stability.png` 是多次运行的结果分布。
+
+## 快速开始
 
 ```bash
 pip install -r requirements.txt
-python optimize_path.py --input sample.stl --tool ball_end_mill --diameter 6 --strategy ga
-python optimize_path.py --input sample.stl --tool ball_end_mill --diameter 6 --strategy pso
+
+python -m unittest discover -s tests -v     # 18 个单元测试
+python benchmark.py --quick                  # 缩小迭代次数快速自检
+python benchmark.py                          # 完整复现上面的表格与图
+python examples/demo.py                      # 库调用最小示例
 ```
 
-## Results
+作为库使用：
 
-In benchmark tests on a 100x80x30 mm 3D contour pocket:
-- **GA**: 18.7% cycle time reduction over conventional zig-zag
-- **PSO**: 14.2% reduction with 22% better surface finish
-- Hybrid GA+PSO: 21.3% reduction, best overall
+```python
+from optimizer import Problem, nearest_neighbour, two_opt, route_length
 
-## Project Structure
-
-```
-.
-+-- optimize_path.py        # Main optimization entry point
-+-- ga_optimizer.py         # Genetic algorithm implementation
-+-- pso_optimizer.py        # Particle swarm optimization
-+-- gcode_generator.py      # G-code post-processor
-+-- surface_estimator.py    # Surface finish prediction
-+-- tool_library.py         # Tool geometry definitions
-+-- requirements.txt
-+-- tests/
-|   +-- test_optimizer.py
-+-- examples/
-    +-- sample_part.stl
+p = Problem.from_points("part", [(0, 0), (10, 20), (30, 15), (25, 40)])
+nn = nearest_neighbour(p.D)
+opt = two_opt(p.D, nn)
+print(route_length(nn, p.D), route_length(opt, p.D))
 ```
 
-## License
+## 目录结构
 
-MIT License - see [LICENSE](LICENSE).
+```
+optimizer.py          问题定义、距离矩阵、四种算法、可复现数据集
+benchmark.py          CLI：对比实验、稳定性实验、出图、写 metrics.json
+tests/                unittest 测试（含小算例的暴力枚举精确解对照）
+examples/demo.py      最小调用示例
+results/              运行产物：3 张图 + metrics.json
+```
 
----
+## 适用边界
 
-*Built for mechanical engineers who refuse to waste cycle time.*
+- 只优化**访问顺序**，不碰切削参数、进给速度、刀具半径补偿、夹具干涉和避障。
+- 距离按欧氏长度算。若现场空行程受轴向耦合、加减速或单向限位影响，替换 `Problem.D` 即可；但注意非对称距离下 2-opt 的增量公式不再成立，需要改用整段重算。
+- 规模在几十到几百孔位时这些启发式够用；上万点位应换专门的 TSP 求解器。
+- 三个算例都是**可复现的合成孔位**，不是某台机床的实测 G 代码。结论用于方法对比，不能直接当成某台设备的节能数字。
+
+## 数据与许可
+
+随机孔位用 `numpy.random.default_rng(seed)` 生成，种子写在 `benchmark.py` 顶部，换机器也能复现。代码采用 MIT 许可。
